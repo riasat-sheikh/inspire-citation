@@ -12,6 +12,7 @@ import os
 import re
 import argparse
 import bibtexparser
+from bibtexparser.model import Entry, Field
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
@@ -141,6 +142,19 @@ def replace_in_tex_dir(root_path, key_map):
         _process_single_tex_file(path, key_map)
 
 
+# --- bibtexparser 2.x <-> plain dict conversion ---
+# Entries are handled as dicts with "ID", "ENTRYTYPE" and lowercase field names.
+def entry_to_dict(e):
+    d = {f.key.lower(): f.value for f in e.fields}
+    d["ID"] = e.key
+    d["ENTRYTYPE"] = e.entry_type
+    return d
+
+def dict_to_entry(d):
+    fields = [Field(k, v) for k, v in d.items() if k not in ("ID", "ENTRYTYPE")]
+    return Entry(d["ENTRYTYPE"], d["ID"], fields)
+
+
 citation_key_map = {}
 not_found = []
 
@@ -159,10 +173,8 @@ if args.bibfile:
     in_bib = old_bib
 
     # load entries
-    with open(in_bib) as f:
-        parser = bibtexparser.bparser.BibTexParser(interpolate_strings=False)
-        bib_db = bibtexparser.load(f, parser=parser)
-    entries = bib_db.entries
+    library = bibtexparser.parse_file(in_bib)
+    entries = [entry_to_dict(e) for e in library.entries]
 
 
     def query_entry(entry):
@@ -186,7 +198,7 @@ if args.bibfile:
                 r = session.get(url, timeout=10)
                 txt = r.text.strip()
                 if r.status_code == 200 and txt.startswith("@"):
-                    insp = bibtexparser.loads(txt).entries
+                    insp = [entry_to_dict(e) for e in bibtexparser.parse_string(txt).entries]
                     for ie in insp:
                         it = re.sub(r"[{}\n]", "", ie.get("title", "")).strip().lower()
                         iy = ie.get("year", "").strip()
@@ -196,6 +208,8 @@ if args.bibfile:
                             if new_id != key:
                                 citation_key_map[key] = new_id
                                 vlog(f"{YELLOW}{ICON_WARN} Key changed: {key} → {new_id}{RESET}")
+                            if ie.get("ENTRYTYPE", "").lower() == "article" and "journal" not in ie:
+                                ie["ENTRYTYPE"] = "misc"
                             vlog(f"{GREEN}{ICON_OK} Success: {key} updated ({stype} match){RESET}\n")
                             return ie
             except Exception:
@@ -214,10 +228,10 @@ if args.bibfile:
             new_entries.append(f.result())
 
     # write updated file
-    new_db = bibtexparser.bibdatabase.BibDatabase()
-    new_db.entries = new_entries
-    with open(out_bib, "w") as f:
-        bibtexparser.dump(new_db, f)
+    new_entries.sort(key=lambda d: d["ID"])
+    new_lib = bibtexparser.Library([dict_to_entry(d) for d in new_entries])
+    with open(out_bib, "w", encoding="utf-8") as f:
+        f.write(bibtexparser.write_string(new_lib))
 
     # summary: not found
     if not_found:
